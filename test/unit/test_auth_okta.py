@@ -20,6 +20,134 @@ except ImportError:
     from snowflake.connector.auth_okta import AuthByOkta
 
 
+@pytest.mark.parametrize(
+    "url1,url2,expected",
+    [
+        # Same prefix, no explicit port (both default to https/443).
+        ("https://company.okta.com/path", "https://company.okta.com/other", True),
+        # Same prefix with matching explicit ports.
+        (
+            "https://company.okta.com:443/path",
+            "https://company.okta.com:443/other",
+            True,
+        ),
+        (
+            "https://company.okta.com:8443/path",
+            "https://company.okta.com:8443/other",
+            True,
+        ),
+        # Different hostname.
+        ("https://company.okta.com/path", "https://evil.okta.com/path", False),
+        # Different scheme.
+        ("https://company.okta.com/path", "http://company.okta.com/path", False),
+        # Different explicit ports — these are the cases the typo
+        # (`port2 = parsed_url1.port`) used to incorrectly classify as
+        # equal because port2 was being read from url1.
+        (
+            "https://company.okta.com:443/path",
+            "https://company.okta.com:8443/path",
+            False,
+        ),
+        (
+            "https://company.okta.com:8443/path",
+            "https://company.okta.com:443/path",
+            False,
+        ),
+        ("http://host:80/a", "http://host:8080/a", False),
+        ("http://host:8080/a", "http://host:80/a", False),
+    ],
+)
+def test_is_prefix_equal(url1, url2, expected):
+    """Verify _is_prefix_equal compares scheme, host AND port of *both* URLs.
+
+    Regression test for the typo where port2 was read from parsed_url1
+    instead of parsed_url2, which made any URL pair with the same
+    hostname/scheme but different explicit ports incorrectly compare equal.
+    """
+    from snowflake.connector.auth.okta import _is_prefix_equal
+
+    assert _is_prefix_equal(url1, url2) is expected
+
+
+def test_step2_rejects_token_url_with_different_port():
+    """_step2 must reject a tokenUrl whose port differs from the authenticator.
+
+    Without the typo fix, port2 was sourced from parsed_url1, so a tokenUrl
+    on the same Okta hostname but a different (attacker-controlled) port
+    would slip through validation.
+    """
+    authenticator = "https://company.okta.com/"
+    application = "testapplication"
+    account = "testaccount"
+    user = "testuser"
+    service_name = ""
+
+    ref_sso_url = "https://company.okta.com/sso"
+    ref_token_url = "https://company.okta.com:8443/api/v1/authn"
+    rest = _init_rest(ref_sso_url, ref_token_url)
+
+    auth = AuthByOkta(application)
+    headers, sso_url, token_url = auth._step1(
+        rest._connection, authenticator, service_name, account, user
+    )
+    auth._step2(rest._connection, authenticator, sso_url, token_url)
+    assert (
+        rest._connection.errorhandler.called
+    ), "_step2 should reject tokenUrl with a different port"
+
+
+def test_step2_rejects_sso_url_with_different_port():
+    """_step2 must reject an ssoUrl whose port differs from the authenticator."""
+    authenticator = "https://company.okta.com/"
+    application = "testapplication"
+    account = "testaccount"
+    user = "testuser"
+    service_name = ""
+
+    ref_sso_url = "https://company.okta.com:8443/app/snowflake/sso"
+    ref_token_url = "https://company.okta.com/api/v1/authn"
+    rest = _init_rest(ref_sso_url, ref_token_url)
+
+    auth = AuthByOkta(application)
+    headers, sso_url, token_url = auth._step1(
+        rest._connection, authenticator, service_name, account, user
+    )
+    auth._step2(rest._connection, authenticator, sso_url, token_url)
+    assert (
+        rest._connection.errorhandler.called
+    ), "_step2 should reject ssoUrl with a different port"
+
+
+def test_step5_rejects_post_back_url_with_different_port():
+    """_step5 must reject a SAML post-back URL whose port differs from Snowflake's.
+
+    Same root cause as the typo: with port2 incorrectly sourced from url1,
+    a post-back URL on a non-Snowflake port could be accepted.
+    """
+    application = "testapplication"
+    account = "testaccount"
+
+    ref_sso_url = "https://testsso.snowflake.net/sso"
+    ref_token_url = "https://testsso.snowflake.net/token"
+    rest = _init_rest(ref_sso_url, ref_token_url)
+
+    auth = AuthByOkta(application)
+
+    rest._protocol = "https"
+    rest._host = f"{account}.snowflakecomputing.com"
+    rest._port = 443
+
+    response_html = (
+        "<html><body>"
+        '<form action="https://testaccount.snowflakecomputing.com:8443/post_back"></form>'
+        "</body></html>"
+    )
+    auth._step5(rest._connection, response_html)
+    assert (
+        rest._connection.errorhandler.called
+    ), "_step5 should reject post_back_url with a different port"
+
+
 def test_auth_prepare_body_does_not_overwrite_client_environment_fields():
     application = "testapplication"
     auth_class = AuthByOkta(application)
