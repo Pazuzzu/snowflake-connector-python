@@ -8,6 +8,7 @@ Source code is also available at: https://github.com/snowflakedb/snowflake-conne
 
 # Release Notes
 - Upcoming Release
+  - Marked the Arrow iterator C extension (`snowflake.connector.nanoarrow_arrow_iterator`) as free-threading-compatible (`Py_MOD_GIL_NOT_USED`). On Python 3.14t (`--disable-gil`) interpreters, importing the connector no longer auto-reverts the process to GIL mode. The extension's runtime behaviour is unchanged on GIL-enabled builds. Bumped the build-time `cython` dependency to `>=3.1` for the `freethreading_compatible` directive.
   - Fixed sdist to only install the minicore binary matching the current platform (SNOW-3526469). Previous 4.x releases copied every platform's minicore `.so`/`.dylib`/`.dll` into the install prefix, breaking downstream packagers (e.g. Homebrew) whose audits reject foreign-arch binaries.
 
 - v4.5.0(May 12,2026)
